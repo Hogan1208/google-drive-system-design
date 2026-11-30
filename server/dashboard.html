@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>mini-Drive · storage dashboard</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗄️</text></svg>" />
+<link rel="stylesheet" href="ui.css" />
+<style>
+  main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; padding: 10px 14px 14px; }
+  .c4 { grid-column: span 4; } .c5 { grid-column: span 5; } .c6 { grid-column: span 6; } .c7 { grid-column: span 7; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+  @media (max-width: 1100px) { .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; } }
+  .nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .node { border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--bg2); }
+  .node.dead { border-color: #7f1d1d; background: #1c0d12; } .node.slow { border-color: #713f12; background: #1f1a08; }
+  .node h3 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 6px; align-items: center; } .node .meta { font-size: 11px; color: var(--muted); }
+  .node .btns { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; } .node .btns button { padding: 1px 6px; font-size: 11px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; } .row label { color: var(--muted); font-size: 12px; }
+  .scroll { max-height: 240px; overflow: auto; }
+  .bar { height: 10px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin: 2px 0 6px; } .bar i { display: block; height: 100%; background: var(--accent); }
+  textarea.sql { width: 100%; height: 64px; font-family: var(--mono); font-size: 12px; resize: vertical; }
+  #d-sqlout { max-height: 280px; overflow: auto; margin-top: 6px; }
+  .cell { text-align: center; font: 11px var(--mono); } .cell.r { color: #86efac; } .cell.e { color: #c4b5fd; } .cell.p { color: #f9a8d4; } .cell.x { color: var(--bad); font-weight: 700; } .cell.n { color: #334155; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; } .kv b { text-align: right; }
+  pre.steps { white-space: pre-wrap; font: 11.5px var(--mono); background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>🗄️ mini-Drive storage</h1>
+  <span class="pill"><span class="dot" id="d-dot"></span><span id="d-conn">connecting…</span></span>
+  <span class="pill">uptime <b id="d-up">—</b></span>
+  <span class="pill">files <b id="d-files">0</b></span>
+  <span class="pill">chunks <b id="d-chunks">0</b></span>
+  <span class="pill">dedup <b id="d-ratio">—</b></span>
+  <span class="pill">commit p50/p95 <b id="d-commit">—</b></span>
+  <span class="spacer"></span>
+  <a class="btn" href="app.html" target="_blank" rel="noopener">Open Drive app ↗</a>
+  <a class="btn" href="../#/live-system-lab" target="_blank" rel="noopener">Course ↗</a>
+</header>
+<main>
+  <div class="panel c8"><h2>Storage nodes (directories under server/data/nodes) <span class="sp"></span><button id="d-revive-all" class="good">♻️ Revive all / clear chaos</button></h2><div class="nodes" id="d-nodes"></div></div>
+  <div class="panel c4"><h2>Space: dedup + erasure-coding savings</h2><div id="d-savings"></div></div>
+
+  <div class="panel c7"><h2>Chunk placement <select id="d-file"></select><span class="sp"></span><span class="muted small">● replica · D0-D3 data shard · P parity · red = node down</span></h2><div class="scroll" id="d-place" style="max-height:300px"></div></div>
+  <div class="panel c5"><h2>Chaos &amp; background jobs</h2>
+    <div class="row"><label>node</label><select id="d-cnode"></select><button class="danger" data-ch="kill">💥 kill</button><button class="good" data-ch="revive">♻️ revive</button><button data-ch="slow">🐢 slow 400 ms</button><button data-ch="fast">fast</button></div>
+    <div class="row"><button class="danger" data-ch="corrupt">🧨 corrupt a chunk</button><button class="danger" data-ch="failup">✂ drop next upload after 2 chunks</button><button class="danger" data-ch="failcommit">⚡ abort next commit</button></div>
+    <div class="row"><label>run now</label><button data-run="scrubber">scrub</button><button data-run="repair">repair</button><button data-run="tiering">tier cold → EC</button><button data-run="gc">GC</button><button data-run="expire">expire sessions</button></div>
+    <div class="row"><label>pause</label><span id="d-pause"></span></div>
+    <div class="row"><label>GC grace</label><select id="d-grace"><option value="0">0 ms (naive!)</option><option value="30000">30 s</option><option value="60000">60 s</option><option value="604800000">7 days</option></select><button id="d-race">▶ dedup/GC race demo</button></div>
+    <pre class="steps" id="d-steps" style="display:none"></pre>
+  </div>
+
+  <div class="panel c4"><h2>Scrubber / repair / tiering</h2><div class="kv" id="d-jobs"></div></div>
+  <div class="panel c4"><h2>GC state (candidates = zero references) <span class="sp"></span><span class="muted small" id="d-gcinfo"></span></h2><div class="scroll" id="d-gc"></div></div>
+  <div class="panel c4"><h2>Upload sessions</h2><div class="scroll" id="d-sessions"></div></div>
+
+  <div class="panel c6"><h2>Change feed tail <select id="d-fuser"><option>alice</option><option>bob</option></select></h2><div class="scroll" id="d-feed"></div></div>
+  <div class="panel c6"><h2>Event log</h2><div class="log" id="d-log" style="height:240px"></div></div>
+
+  <div class="panel c12"><h2>Read-only SQL console <span class="sp"></span><span class="muted small">readOnly connection · SELECT / EXPLAIN / PRAGMA introspection only</span></h2>
+    <div class="row"><label>preset</label><select id="d-preset"></select><button class="primary" id="d-run">▶ Run (Ctrl+Enter)</button><span class="muted small" id="d-sqlinfo"></span></div>
+    <textarea class="sql" id="d-sql" spellcheck="false"></textarea><div id="d-sqlout"></div></div>
+</main>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtB = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MiB' : (n / 1073741824).toFixed(2) + ' GiB');
+const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? s + 's ago' : Math.round(s / 60) + 'm ago'; };
+const call = async (m, p, b) => { const r = await fetch(p, { method: m, body: b === undefined ? undefined : JSON.stringify(b) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.message || j.error); return j; };
+const PRESETS = [
+  ['Chunk index (refcounts, scheme, nodes)', 'SELECT substr(chunk_id,1,10) AS chunk, bytes, refcount, storage_class, scheme, locations FROM chunks ORDER BY refcount DESC, bytes DESC LIMIT 25'],
+  ['Dedup: logical vs physical bytes', "SELECT (SELECT SUM(c.bytes) FROM manifest_chunks m JOIN chunks c USING(chunk_id)) AS logical_bytes, (SELECT SUM(bytes) FROM chunks) AS unique_bytes, ROUND(1.0*(SELECT SUM(c.bytes) FROM manifest_chunks m JOIN chunks c USING(chunk_id))/(SELECT SUM(bytes) FROM chunks),2) AS dedup_ratio"],
+  ['Most shared chunks (refcount > 1)', 'SELECT substr(chunk_id,1,12) AS chunk, bytes, refcount FROM chunks WHERE refcount > 1 ORDER BY refcount DESC LIMIT 20'],
+  ['Manifest of the newest file', "SELECT f.name, v.version, m.idx, substr(m.chunk_id,1,12) AS chunk, c.bytes, c.refcount FROM files f JOIN file_versions v ON v.file_id=f.id AND v.version=f.head_version JOIN manifest_chunks m ON m.manifest_id=v.manifest_id JOIN chunks c ON c.chunk_id=m.chunk_id WHERE f.id=(SELECT id FROM files WHERE is_folder=0 ORDER BY updated_at DESC LIMIT 1) ORDER BY m.idx"],
+  ['Versions per file', 'SELECT f.name, v.version, v.size_bytes, m.chunk_count, datetime(v.created_at/1000,\'unixepoch\') AS created FROM file_versions v JOIN files f ON f.id=v.file_id JOIN manifests m USING(manifest_id) ORDER BY f.name, v.version'],
+  ['EC stripes', 'SELECT stripe_id, scheme, k, state, shards FROM stripes LIMIT 10'],
+  ['GC candidates', 'SELECT substr(chunk_id,1,12) AS chunk, (strftime(\'%s\',\'now\')*1000 - first_zero_ref_at)/1000 AS zero_ref_for_s FROM gc_candidates'],
+  ['Orphan check: referenced chunk missing from index (must be 0 rows)', 'SELECT m.chunk_id FROM manifest_chunks m LEFT JOIN chunks c USING(chunk_id) WHERE c.chunk_id IS NULL'],
+  ['Refcount drift (must be 0 rows)', 'SELECT c.chunk_id, c.refcount, COUNT(m.chunk_id) AS actual FROM chunks c LEFT JOIN manifest_chunks m USING(chunk_id) GROUP BY c.chunk_id HAVING c.refcount != actual'],
+  ['Change feed (per-owner log)', "SELECT c.owner_id, c.change_id, c.kind, f.name, c.version, c.origin FROM changes c LEFT JOIN files f ON f.id=c.file_id ORDER BY c.created_at DESC, c.change_id DESC LIMIT 25"],
+  ['Open upload sessions', "SELECT id, name, state, json_array_length(declared) AS chunks, json_array_length(received) AS received FROM upload_sessions ORDER BY created_at DESC LIMIT 15"],
+  ['Quota per user', 'SELECT name, used_bytes, quota_bytes, ROUND(100.0*used_bytes/quota_bytes,2) AS pct FROM users'],
+  ['ACL: who can see what', "SELECT f.name, a.principal_id AS user_id, a.role FROM file_acl a JOIN files f ON f.id=a.file_id"],
+  ['Query plan: listing a folder', "EXPLAIN QUERY PLAN SELECT * FROM files WHERE owner_id=1 AND parent_id IS NULL AND trashed_at IS NULL ORDER BY name"],
+  ['Schema: chunks', 'PRAGMA table_info(chunks)'],
+];
+$('#d-preset').innerHTML = PRESETS.map((p, i) => `<option value="${i}">${esc(p[0])}</option>`).join('');
+$('#d-preset').addEventListener('change', () => { $('#d-sql').value = PRESETS[$('#d-preset').value][1]; runSql(); });
+$('#d-sql').value = PRESETS[0][1];
+async function runSql() {
+  try {
+    const r = await call('POST', '/api/sql', { sql: $('#d-sql').value });
+    $('#d-sqlinfo').textContent = `${r.count} row(s) · ${r.ms} ms${r.truncated ? ' · truncated' : ''}`;
+    $('#d-sqlout').innerHTML = `<table class="t"><thead><tr>${r.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${r.rows.map((row) => `<tr>${row.map((v) => `<td class="mono">${esc(v)}</td>`).join('')}</tr>`).join('') || '<tr><td class="muted">0 rows</td></tr>'}</tbody></table>`;
+  } catch (e) { $('#d-sqlinfo').textContent = ''; $('#d-sqlout').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; }
+}
+$('#d-run').addEventListener('click', runSql);
+$('#d-sql').addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') runSql(); });
+
+let status = null, nodesBuilt = false;
+async function refresh() {
+  try { status = await call('GET', '/api/status'); } catch (e) { $('#d-dot').className = 'dot bad'; $('#d-conn').textContent = 'server unreachable'; return; }
+  const s = status;
+  $('#d-dot').className = 'dot good'; $('#d-conn').textContent = s.nodes.filter((n) => n.up).length + '/' + s.nodes.length + ' nodes up';
+  $('#d-up').textContent = Math.round(s.uptime_ms / 1000) + ' s'; $('#d-files').textContent = s.counts.files; $('#d-chunks').textContent = s.counts.chunks;
+  $('#d-ratio').textContent = s.dedup.dedup_ratio + '×'; $('#d-commit').textContent = s.counters.commit_p50_ms + ' / ' + s.counters.commit_p95_ms + ' ms';
+  const maxB = Math.max(1, ...s.nodes.map((n) => n.bytes));
+  $('#d-nodes').innerHTML = s.nodes.map((n) => `<div class="node ${!n.up ? 'dead' : n.slow_ms ? 'slow' : ''}"><h3><span class="dot ${n.up ? (n.slow_ms ? 'warn' : 'good') : 'bad'}"></span>${n.id} <span class="muted small">${n.up ? (n.slow_ms ? 'slow ' + n.slow_ms + ' ms' : 'up') : 'DOWN'}</span></h3>
+    <div class="bar"><i style="width:${(100 * n.bytes) / maxB}%"></i></div><div class="meta">${fmtB(n.bytes)} · ${n.chunks} chunk/shard(s)<br>${n.reads} reads · ${n.writes} writes</div>
+    <div class="btns">${n.up ? `<button class="danger" data-k="${n.id}">kill</button>` : `<button class="good" data-r="${n.id}">revive</button>`}</div></div>`).join('');
+  if (!nodesBuilt) { $('#d-cnode').innerHTML = s.nodes.map((n) => `<option>${n.id}</option>`).join(''); nodesBuilt = true; }
+  const d = s.dedup, mx = Math.max(d.logical_bytes, d.physical_bytes, d.ec_if_replicated_bytes + 1, 1);
+  const bar = (l, v, col) => `<div class="small">${l} <b>${fmtB(v)}</b></div><div class="bar"><i style="width:${(100 * v) / mx}%;background:${col}"></i></div>`;
+  $('#d-savings').innerHTML = bar('logical (what users see, all versions)', d.logical_bytes, '#60a5fa') + bar('unique chunks after dedup', d.unique_bytes, '#a78bfa') + bar('physical on disks (3× hot + EC warm)', d.physical_bytes, '#f97316') +
+    `<div class="small muted">dedup ratio <b>${d.dedup_ratio}×</b> · ${d.replicated_chunks} hot (3×) + ${d.ec_chunks} warm (EC ${s.ec.k}+1) · EC saved <b class="good">${fmtB(d.ec_savings_bytes)}</b> vs replicating the warm data (1.25× vs 3×; production RS(10,4) = 1.4×) · overall physical/logical ${d.physical_vs_logical}×</div>`;
+  const j = s.jobs.last;
+  const jl = (k) => (j[k] ? `${ago(j[k].at)}` : 'never');
+  $('#d-jobs').innerHTML = `<span>scrubber</span><b>${s.scrub.running ? `running ${s.scrub.scanned}/${s.scrub.total}` : 'idle'} · last ${s.scrub.lastRun ? ago(s.scrub.lastRun) : 'never'}</b>
+    <span>corrupt found / repaired</span><b>${s.scrub.corrupt} / ${s.scrub.repaired}</b><span>repair</span><b>${s.repair.running ? 'running' : 'idle'} · rebuilt ${s.repair.repaired} · last ${s.repair.lastRun ? ago(s.repair.lastRun) : 'never'}</b>
+    <span>under-replicated now</span><b class="${s.repair.under_replicated ? 'bad' : 'good'}">${s.repair.under_replicated} chunk(s)</b><span>repair waits</span><b>${Math.round(s.config.repairAfterMs / 1000)} s after a node dies</b>
+    <span>tiering</span><b>${s.counters.tiered} moved · cold after ${Math.round(s.config.coldAfterMs / 1000)} s · last ${jl('tiering')}</b><span>degraded reads</span><b>${s.counters.degradedReads} / ${s.counters.reads}</b><span>unrecoverable</span><b class="${s.counters.unrecoverable ? 'bad' : ''}">${s.counters.unrecoverable}</b>`;
+  $('#d-pause').innerHTML = Object.keys(s.jobs.paused).map((k) => `<button class="${s.jobs.paused[k] ? 'on' : ''}" data-pause="${k}">${s.jobs.paused[k] ? '⏸ ' : ''}${k}</button>`).join('');
+  $('#d-gcinfo').textContent = `grace ${s.gc.grace_ms >= 3600000 ? Math.round(s.gc.grace_ms / 3600000) + ' h' : s.gc.grace_ms / 1000 + ' s'} · pin sessions ${s.gc.pin_sessions}`;
+}
+async function refreshLists() {
+  try {
+    const gc = await call('GET', '/api/gc');
+    $('#d-gc').innerHTML = (gc.last ? `<div class="small muted">last run ${ago(gc.last.at)}: swept ${gc.last.swept} (${fmtB(gc.last.bytes_freed)}), in-grace ${gc.last.skipped_grace}, rescued ${gc.last.rescued}</div>` : '') +
+      `<table class="t"><thead><tr><th>chunk</th><th>bytes</th><th>zero-ref for</th></tr></thead><tbody>${gc.candidates.map((c) => `<tr><td class="mono">${c.chunk_id.slice(0, 10)}…</td><td>${fmtB(c.bytes)}</td><td>${Math.round((Date.now() - c.first_zero_ref_at) / 1000)} s</td></tr>`).join('') || '<tr><td colspan="3" class="muted">no garbage queued</td></tr>'}</tbody></table>`;
+    const ses = await call('GET', '/api/uploads');
+    $('#d-sessions').innerHTML = `<table class="t"><thead><tr><th>name</th><th>state</th><th>chunks</th></tr></thead><tbody>${ses.map((u) => `<tr><td>${esc(u.name)}</td><td class="${u.state === 'open' ? 'warn' : u.state === 'committed' ? 'good' : 'dim'}">${u.state}</td><td>${u.received}/${u.chunks}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table>`;
+    const ch = await call('GET', `/api/changes?owner=${$('#d-fuser').value}&cursor=0&limit=1000`);
+    $('#d-feed').innerHTML = `<table class="t"><thead><tr><th>change_id</th><th>kind</th><th>file</th><th>ver</th><th>origin</th></tr></thead><tbody>${ch.changes.slice(-15).reverse().map((c) => `<tr><td>#${c.change_id}</td><td>${c.kind}</td><td>${esc(c.name || c.file_id)}</td><td>${c.version ?? ''}</td><td class="muted">${esc(c.origin || '')}</td></tr>`).join('')}</tbody></table>`;
+    const files = await call('POST', '/api/sql', { sql: "SELECT id, name FROM files WHERE is_folder = 0 AND trashed_at IS NULL ORDER BY updated_at DESC LIMIT 60" });
+    const sel = $('#d-file'), cur = sel.value;
+    const opts = files.rows.map((r) => `<option value="${r[0]}">${esc(r[1])}</option>`).join('');
+    if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; if (cur && files.rows.some((r) => r[0] === cur)) sel.value = cur; }
+    if (sel.value) await drawPlacement(sel.value);
+  } catch (e) { /* ignore */ }
+}
+async function drawPlacement(id) {
+  const p = await call('GET', `/api/files/${id}/placement?user=alice`);
+  const nodes = status.nodes;
+  $('#d-place').innerHTML = `<table class="t"><thead><tr><th>#</th><th>chunk</th><th>bytes</th><th>ref</th><th>scheme</th>${nodes.map((n) => `<th class="cell ${n.up ? '' : 'x'}">${n.id}</th>`).join('')}<th></th></tr></thead><tbody>${p.chunks.map((c) => `<tr><td>${c.idx}</td><td class="mono">${c.chunk_id.slice(0, 8)}</td><td>${fmtB(c.bytes)}</td><td>${c.refcount}</td><td>${c.scheme === '3x' ? '3×' : 'EC ' + (status.ec.k) + '+1'}</td>${nodes.map((n) => {
+    const i = c.locations.indexOf(n.id);
+    if (i < 0) return '<td class="cell n">·</td>';
+    const lab = c.scheme === '3x' ? '●' : i < status.ec.k ? 'D' + i : 'P';
+    return `<td class="cell ${n.up ? (c.scheme === '3x' ? 'r' : i < status.ec.k ? 'e' : 'p') : 'x'}">${n.up ? lab : '✕' + lab}</td>`;
+  }).join('')}<td class="small ${c.readable ? (c.degraded ? 'warn' : 'good') : 'bad'}">${c.readable ? (c.degraded ? 'degraded' : 'ok') : 'LOST'}</td></tr>`).join('')}</tbody></table>`;
+}
+$('#d-file').addEventListener('change', () => drawPlacement($('#d-file').value));
+$('#d-fuser').addEventListener('change', refreshLists);
+let seq = 0;
+async function pollLog() {
+  try {
+    const ev = await call('GET', '/api/log?since=' + seq + '&limit=80');
+    if (ev.length) { seq = ev[ev.length - 1].seq; const el = $('#d-log'); el.insertAdjacentHTML('afterbegin', ev.slice().reverse().map((e) => `<div class="k-${e.kind}">${new Date(e.ts).toLocaleTimeString()} [${e.kind}] ${esc(e.msg)}</div>`).join('')); while (el.children.length > 150) el.lastChild.remove(); }
+  } catch (e) { /* ignore */ }
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const node = () => $('#d-cnode').value;
+  try {
+    if (b.dataset.k) await call('POST', '/api/chaos/kill', { node: b.dataset.k });
+    else if (b.dataset.r) await call('POST', '/api/chaos/revive', { node: b.dataset.r });
+    else if (b.dataset.pause) await call('POST', '/api/chaos/pause', { job: b.dataset.pause, paused: !status.jobs.paused[b.dataset.pause] });
+    else if (b.dataset.run) await call('POST', '/api/jobs/' + b.dataset.run + '/run' + (b.dataset.run === 'tiering' ? '?age_ms=0' : ''));
+    else if (b.dataset.ch === 'kill') await call('POST', '/api/chaos/kill', { node: node() });
+    else if (b.dataset.ch === 'revive') await call('POST', '/api/chaos/revive', { node: node() });
+    else if (b.dataset.ch === 'slow') await call('POST', '/api/chaos/slow', { node: node(), ms: 400 });
+    else if (b.dataset.ch === 'fast') await call('POST', '/api/chaos/slow', { node: node(), ms: 0 });
+    else if (b.dataset.ch === 'corrupt') await call('POST', '/api/chaos/corrupt', {});
+    else if (b.dataset.ch === 'failup') await call('POST', '/api/chaos/fail-uploads', { after: 2 });
+    else if (b.dataset.ch === 'failcommit') await call('POST', '/api/chaos/fail-commit', {});
+    else if (b.id === 'd-revive-all') await call('POST', '/api/chaos/reset', {});
+    else if (b.id === 'd-race') {
+      const r = await call('POST', '/api/gc/race-demo', { grace_ms: Number($('#d-grace').value) });
+      const pre = $('#d-steps'); pre.style.display = ''; pre.innerHTML = r.steps.map((s, i) => `${i + 1}. ${esc(s)}`).join('\n') + `\n\n${r.ok ? '✅ chunk survived' : '❌ chunk lost — client had to re-upload'}`;
+    } else return;
+  } catch (err) { alert(err.message); }
+  refresh(); pollLog(); refreshLists();
+});
+refresh().then(() => { refreshLists(); runSql(); }); pollLog();
+setInterval(() => { refresh(); pollLog(); }, 1500); setInterval(refreshLists, 3000);
+</script>
+</body>
+</html>

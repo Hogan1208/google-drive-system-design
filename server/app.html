@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>mini-Drive · web app</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
+<link rel="stylesheet" href="ui.css" />
+<style>
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 10px; padding: 10px 14px 14px; align-items: start; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  #drop { border: 2px dashed var(--border); border-radius: 10px; padding: 14px; text-align: center; color: var(--muted); }
+  #drop.over { border-color: var(--accent); background: #0d1a36; color: var(--text); }
+  .tabs { display: flex; gap: 4px; margin-bottom: 6px; } .tabs button.on { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; } .row label { color: var(--muted); font-size: 12px; }
+  .task { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; margin-top: 6px; background: var(--bg2); }
+  .task .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .task .head b { flex: 1; min-width: 120px; }
+  .flist td.act button { padding: 1px 6px; font-size: 11px; margin-right: 2px; }
+  .dev { border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--bg2); min-width: 0; }
+  .dev.offline { border-color: #713f12; background: #1f1a08; }
+  .dev h3 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+  .devs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .dlog { height: 110px; overflow: auto; margin-top: 4px; }
+  #feed { height: 130px; overflow: auto; }
+  .tag { font: 10.5px var(--mono); background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; }
+  .tag.dirty { color: var(--warn); border-color: #713f12; } .tag.conf { color: #f0abfc; border-color: #86198f; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>📁 mini-Drive</h1>
+  <span class="pill"><span class="dot" id="a-dot"></span><span id="a-conn">connecting…</span></span>
+  <span class="pill">user <select id="a-user"><option>alice</option><option>bob</option></select></span>
+  <span class="pill">quota <b id="a-quota">—</b></span>
+  <span class="pill">dedup <b id="a-dedup">—</b></span>
+  <span class="spacer"></span>
+  <a class="btn" href="dashboard.html" target="_blank" rel="noopener">Dashboard ↗</a>
+  <a class="btn" href="../#/live-system-lab" target="_blank" rel="noopener">Course ↗</a>
+</header>
+<main>
+  <div class="stack">
+    <div class="panel">
+      <h2>Upload <span class="sp"></span><span class="muted small">chunking + SHA-256 happen in this browser</span></h2>
+      <div id="drop">⬆ Drop files here or <label class="btn"><input id="a-file" type="file" multiple hidden />choose files</label>
+        <button id="a-gen">Generate 6 MiB random file</button> <button id="a-gen-dup">Generate duplicate of last</button></div>
+      <div class="row">
+        <label>chunking <select id="a-mode"><option value="fixed">fixed 1 MiB</option><option value="cdc">content-defined (avg 256 KiB)</option></select></label>
+        <label>class <select id="a-class"><option value="hot">hot (3× replication)</option><option value="warm">warm (erasure coding 4+1)</option></select></label>
+        <label>drop the connection after <input id="a-failn" type="number" value="3" min="0" style="width:52px" /> chunk PUTs</label>
+        <button id="a-arm" class="danger">💥 Arm failure</button>
+        <span class="legend small muted"><i style="background:#1e293b"></i>pending<i style="background:#7c3aed"></i>dedup hit<i style="background:#2563eb"></i>sending<i style="background:#16a34a"></i>stored<i style="background:#b91c1c"></i>failed</span>
+      </div>
+      <div id="a-tasks"></div>
+    </div>
+    <div class="panel">
+      <h2><span id="a-crumb">My Drive</span><span class="sp"></span><span id="a-listinfo" class="muted small"></span></h2>
+      <div class="tabs"><button data-tab="drive" class="on">My Drive</button><button data-tab="shared">Shared with me</button><button data-tab="trash">Trash</button>
+        <button id="a-newfolder">＋ Folder</button><button id="a-up" style="display:none">⬆ Up</button><button id="a-empty" class="danger" style="display:none">Empty trash</button></div>
+      <table class="t flist"><thead><tr><th>Name</th><th>Size</th><th>Ver</th><th>Modified</th><th></th></tr></thead><tbody id="a-files"></tbody></table>
+      <div id="a-more" class="small muted"></div>
+      <div id="a-detail"></div>
+    </div>
+  </div>
+  <div class="stack">
+    <div class="panel">
+      <h2>Two-device sync <span class="sp"></span><span class="muted small">both devices are signed in as <b>alice</b>; folder “SyncFolder”</span></h2>
+      <div class="row"><button id="s-conflict" class="primary">⚔ Run offline-conflict demo</button><button id="s-reset">Reset devices</button><span class="muted small" id="s-hint"></span></div>
+      <div class="devs"><div class="dev" id="devA"></div><div class="dev" id="devB"></div></div>
+      <h2 style="margin-top:10px">Change feed (server, alice) <span class="sp"></span><span class="muted small">cursor ← change_id</span></h2>
+      <div id="feed" class="log"></div>
+    </div>
+    <div class="panel">
+      <h2>Server event log <span class="sp"></span><a href="dashboard.html" target="_blank">open dashboard ↗</a></h2>
+      <div id="evlog" class="log" style="height:190px"></div>
+    </div>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtB = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MiB' : (n / 1073741824).toFixed(2) + ' GiB');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let USER = 'alice';
+async function api(method, path, body, raw, as = USER) {
+  const r = await fetch(path + (path.includes('?') ? '&' : '?') + 'user=' + as, { method, body: raw ? body : body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => { if (r.ok) throw new Error('connection lost mid-response'); return {}; });
+  if (!r.ok) throw Object.assign(new Error(j.message || j.error || r.status), { status: r.status, body: j });
+  return j;
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const sha = async (u8) => hex(await crypto.subtle.digest('SHA-256', u8));
+
+/* ---- chunkers: identical algorithm to server/lib/chunker.js ---- */
+const GEAR = (() => { let s = 0x9e3779b9; const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { s = (s + 0x6d2b79f5) >>> 0; let x = s; x = Math.imul(x ^ (x >>> 15), x | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61); t[i] = (x ^ (x >>> 14)) >>> 0; } return t; })();
+function cutPoints(u8, mode) {
+  const out = [];
+  if (mode === 'fixed') { for (let o = 0; o < u8.length; o += 1 << 20) out.push([o, Math.min(u8.length, o + (1 << 20))]); return out; }
+  const min = 64 << 10, max = 1 << 20, mask = (1 << 18) - 1;
+  let start = 0, h = 0;
+  for (let i = 0; i < u8.length; i++) {
+    h = ((h << 1) + GEAR[u8[i]]) >>> 0;
+    const len = i - start + 1;
+    if ((len >= min && (h & mask) === 0) || len >= max) { out.push([start, i + 1]); start = i + 1; h = 0; }
+  }
+  if (start < u8.length) out.push([start, u8.length]);
+  return out;
+}
+
+/* ---- status header ---- */
+async function refreshStatus() {
+  try {
+    const s = await api('GET', '/api/status');
+    $('#a-dot').className = 'dot good'; $('#a-conn').textContent = 'connected · ' + s.nodes.filter((n) => n.up).length + '/' + s.nodes.length + ' storage nodes up';
+    const u = s.users.find((x) => x.name === USER);
+    $('#a-quota').textContent = fmtB(u.used_bytes) + ' / ' + fmtB(u.quota_bytes);
+    $('#a-dedup').textContent = s.dedup.dedup_ratio + '×';
+  } catch (e) { $('#a-dot').className = 'dot bad'; $('#a-conn').textContent = 'server unreachable'; }
+}
+
+/* ---- uploads (browser side: chunk → hash → ask server what is missing → PUT the rest → commit) ---- */
+const tasks = [];
+let lastGenerated = null;
+function renderTask(t) {
+  let el = $('#task-' + t.id);
+  if (!el) { el = document.createElement('div'); el.className = 'task'; el.id = 'task-' + t.id; $('#a-tasks').prepend(el); }
+  const sent = t.chunks.filter((c) => c.state === 'sent').length, dedup = t.chunks.filter((c) => c.state === 'dedup').length;
+  const pct = t.chunks.length ? Math.round(((sent + dedup) / t.chunks.length) * 100) : 0;
+  el.innerHTML = `<div class="head"><b>${esc(t.name)}</b><span class="muted small">${fmtB(t.size)} · ${t.chunks.length} chunks (${esc(t.mode)})</span>
+    <span class="pill ${t.state === 'done' ? 'good' : t.state === 'failed' || t.state === 'interrupted' ? 'bad' : ''}">${esc(t.label)}</span>
+    ${t.state === 'uploading' ? '<button data-act="pause">⏸ Pause</button>' : ''}${t.state === 'paused' || t.state === 'interrupted' ? '<button class="good" data-act="resume">▶ Resume</button>' : ''}</div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="cgrid">${t.chunks.map((c) => `<i class="${c.state}" title="#${c.i} ${c.id.slice(0, 10)} ${fmtB(c.bytes)} ${c.state}"></i>`).join('')}</div>
+    <div class="small muted">${t.upload_id ? 'upload_id ' + t.upload_id + ' · ' : ''}${sent} sent · ${dedup} dedup hits (${fmtB(t.chunks.filter((c) => c.state === 'dedup').reduce((a, c) => a + c.bytes, 0))} not uploaded)${t.note ? ' · ' + esc(t.note) : ''}</div>`;
+  el.querySelector('[data-act=pause]')?.addEventListener('click', () => { t.paused = true; t.state = 'paused'; t.label = 'paused'; renderTask(t); });
+  el.querySelector('[data-act=resume]')?.addEventListener('click', () => resumeTask(t));
+}
+async function startUpload(file, opts = {}) {
+  const t = { id: Math.random().toString(36).slice(2, 8), name: file.name, size: file.size, state: 'hashing', label: 'chunking + hashing…', chunks: [], mode: $('#a-mode').value, paused: false };
+  tasks.push(t); renderTask(t);
+  t.data = new Uint8Array(await file.arrayBuffer());
+  const cuts = cutPoints(t.data, t.mode);
+  t.chunks = [];
+  for (let i = 0; i < cuts.length; i++) { const u = t.data.subarray(cuts[i][0], cuts[i][1]); t.chunks.push({ i, id: await sha(u), bytes: u.length, off: cuts[i][0], state: 'pending' }); }
+  t.fileSha = await sha(t.data);
+  renderTask(t);
+  try {
+    const up = await api('POST', '/api/uploads', { name: file.name, parent_id: cwd, size: file.size, mime: file.type || 'application/octet-stream', storage_class: $('#a-class').value, device: 'web', chunks: t.chunks.map((c) => ({ id: c.id, bytes: c.bytes })) });
+    t.upload_id = up.upload_id;
+    const missing = new Set(up.missing);
+    const seen = new Set();
+    for (const c of t.chunks) { if (!missing.has(c.id) || seen.has(c.id)) c.state = 'dedup'; else seen.add(c.id); }
+    t.note = up.dedup_hits ? `${up.dedup_hits} chunk(s) already on the server — never sent` : '';
+  } catch (e) { t.state = 'failed'; t.label = e.body?.error || e.message; renderTask(t); return; }
+  await pump(t);
+}
+async function pump(t) {
+  t.state = 'uploading'; t.label = 'uploading'; t.paused = false; renderTask(t);
+  const todo = t.chunks.filter((c) => c.state === 'pending' || c.state === 'failed' || c.state === 'sending');
+  let idx = 0, broken = false;
+  async function worker() {
+    while (!broken && !t.paused) {
+      const c = todo[idx++];
+      if (!c) return;
+      c.state = 'sending'; renderTask(t);
+      try {
+        await api('PUT', `/api/uploads/${t.upload_id}/chunks/${c.id}?class=${$('#a-class').value}`, t.data.subarray(c.off, c.off + c.bytes), true);
+        c.state = 'sent';
+      } catch (e) { c.state = 'failed'; broken = true; }
+      renderTask(t);
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+  if (broken) { t.state = 'interrupted'; t.label = '💥 connection lost — press Resume'; renderTask(t); return; }
+  if (t.paused) return;
+  try {
+    const r = await api('POST', `/api/uploads/${t.upload_id}/commit`, { sha256: t.fileSha });
+    t.state = 'done'; t.label = `✔ committed v${r.version}`; renderTask(t); loadFiles(); refreshStatus();
+  } catch (e) { t.state = 'failed'; t.label = e.body?.error || e.message; renderTask(t); }
+}
+async function resumeTask(t) {
+  try {
+    const st = await api('GET', '/api/uploads/' + t.upload_id);
+    const miss = new Set(st.missing);
+    for (const c of t.chunks) if (c.state !== 'dedup') c.state = miss.has(c.id) ? 'pending' : 'sent';
+    t.note = `resumed: server already had ${st.received_count}/${st.chunk_count} chunks (bitmap ${st.bitmap.length > 24 ? st.bitmap.slice(0, 24) + '…' : st.bitmap})`;
+  } catch (e) { t.state = 'failed'; t.label = e.body?.error || e.message; renderTask(t); return; }
+  await pump(t);
+}
+
+const handleFiles = (files) => [...files].forEach((f) => startUpload(f));
+$('#a-file').addEventListener('change', (e) => handleFiles(e.target.files));
+const drop = $('#drop');
+['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', (e) => handleFiles(e.dataTransfer.files));
+$('#a-gen').addEventListener('click', () => {
+  const u8 = new Uint8Array(6 * 1024 * 1024);
+  for (let o = 0; o < u8.length; o += 65536) crypto.getRandomValues(u8.subarray(o, o + 65536));
+  lastGenerated = new File([u8], `random-${Date.now().toString(36).slice(-4)}.bin`, { type: 'application/octet-stream' });
+  startUpload(lastGenerated);
+});
+$('#a-gen-dup').addEventListener('click', () => {
+  if (!lastGenerated) return alert('Generate a file first');
+  startUpload(new File([lastGenerated], 'copy-of-' + lastGenerated.name, { type: lastGenerated.type }));
+});
+$('#a-arm').addEventListener('click', async () => { await api('POST', '/api/chaos/fail-uploads', { after: Number($('#a-failn').value) || 0 }); $('#a-arm').textContent = '💥 Armed — start an upload'; setTimeout(() => ($('#a-arm').textContent = '💥 Arm failure'), 4000); });
+
+/* ---- file browser ---- */
+let cwd = null, tab = 'drive'; const trail = [];
+const when = (ts) => new Date(ts).toLocaleTimeString();
+async function loadFiles() {
+  const body = $('#a-files');
+  try {
+    let items, next = null;
+    if (tab === 'shared') items = await api('GET', '/api/shared');
+    else if (tab === 'trash') items = await api('GET', '/api/trash');
+    else ({ items, next_cursor: next } = await api('GET', '/api/files?limit=100' + (cwd ? '&parent=' + cwd : '')));
+    $('#a-crumb').textContent = tab === 'drive' ? '📁 My Drive' + trail.map((t) => ' / ' + t.name).join('') : tab === 'shared' ? '👥 Shared with me' : '🗑 Trash';
+    $('#a-up').style.display = tab === 'drive' && cwd ? '' : 'none';
+    $('#a-empty').style.display = tab === 'trash' && items.length ? '' : 'none';
+    $('#a-newfolder').style.display = tab === 'drive' ? '' : 'none';
+    items.sort((a, b) => b.is_folder - a.is_folder || a.name.localeCompare(b.name));
+    $('#a-listinfo').textContent = items.length + ' item(s)' + (next ? ' · more pages (cursor pagination)' : '');
+    body.innerHTML = items.map((f) => `<tr data-id="${f.id}"><td>${f.is_folder ? '📁' : '📄'} ${f.is_folder && tab === 'drive' ? `<a href="#" data-open="${f.id}" data-name="${esc(f.name)}">${esc(f.name)}</a>` : esc(f.name)}${f.role ? ` <span class="tag">${f.role} · ${esc(f.owner_name || '')}</span>` : ''}</td>
+      <td>${f.is_folder ? '—' : fmtB(f.size_bytes)}</td><td>${f.is_folder ? '' : 'v' + f.head_version}</td><td class="muted small">${when(f.updated_at)}</td>
+      <td class="act">${tab === 'trash' ? `<button data-act="untrash">Restore</button><button class="danger" data-act="purge">Delete forever</button>` :
+        (f.is_folder ? '' : `<a class="btn" href="/api/files/${f.id}/content?user=${USER}&download=1">⬇</a><button data-act="verify">✓ hash</button><button data-act="versions">versions</button><button data-act="place">chunks</button>`) +
+        (tab === 'drive' ? `<button data-act="share">share</button><button data-act="rename">rename</button><button class="danger" data-act="trash">🗑</button>` : '')}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">empty</td></tr>`;
+  } catch (e) { body.innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`; }
+}
+$('#a-files').addEventListener('click', async (e) => {
+  const open = e.target.closest('[data-open]');
+  if (open) { e.preventDefault(); trail.push({ id: open.dataset.open, name: open.dataset.name }); cwd = open.dataset.open; return loadFiles(); }
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const id = b.closest('tr').dataset.id, act = b.dataset.act;
+  try {
+    if (act === 'trash') await api('POST', `/api/files/${id}/trash`, {});
+    if (act === 'untrash') await api('POST', `/api/files/${id}/untrash`, {});
+    if (act === 'purge') await api('POST', `/api/files/${id}/purge`, {});
+    if (act === 'rename') { const n = prompt('New name'); if (n) await api('POST', `/api/files/${id}/move`, { name: n }); }
+    if (act === 'share') { const w = prompt('Share with (alice/bob)', USER === 'alice' ? 'bob' : 'alice'); if (w) await api('POST', `/api/files/${id}/share`, { with: w, role: 'editor' }); }
+    if (act === 'verify') {
+      const r = await fetch(`/api/files/${id}/content?user=${USER}`); const buf = new Uint8Array(await r.arrayBuffer()); const h = await sha(buf);
+      const m = await api('GET', `/api/files/${id}/versions`);
+      $('#a-detail').innerHTML = `<div class="banner ${m[0].sha256 === h ? 'good' : 'bad'}">Downloaded ${fmtB(buf.length)} (${r.headers.get('X-Drive-Chunks')} chunks, ${r.headers.get('X-Drive-Degraded')} degraded) · SHA-256 ${h.slice(0, 16)}… ${m[0].sha256 === h ? '= stored hash ✅' : '≠ stored hash'}</div>`;
+      return;
+    }
+    if (act === 'versions') return showVersions(id);
+    if (act === 'place') return showPlacement(id);
+  } catch (err) { alert(err.body?.message || err.message); }
+  loadFiles();
+});
+async function showVersions(id) {
+  const vs = await api('GET', `/api/files/${id}/versions`);
+  $('#a-detail').innerHTML = `<table class="t"><thead><tr><th>Version</th><th>Size</th><th>Chunks</th><th>By</th><th>When</th><th></th></tr></thead><tbody>${vs.map((v, i) => `<tr><td>v${v.version}${i === 0 ? ' (current)' : ''}</td><td>${fmtB(v.size_bytes)}</td><td>${v.chunk_count}</td><td>${esc(v.created_by_name)}</td><td class="muted small">${when(v.created_at)}</td><td>${i ? `<button data-rv="${v.version}">Restore</button>` : ''}</td></tr>`).join('')}</tbody></table><div class="small muted">Restore copies the manifest (a list of chunk ids) as a new version — no bytes move; refcounts go +1.</div>`;
+  $('#a-detail').querySelectorAll('[data-rv]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/files/${id}/versions/${b.dataset.rv}/restore`, {}); loadFiles(); showVersions(id); }));
+}
+async function showPlacement(id) {
+  const p = await api('GET', `/api/files/${id}/placement`);
+  $('#a-detail').innerHTML = `<div class="small muted">Where each chunk of <b>${esc(p.file)}</b> v${p.version} lives:</div><table class="t"><thead><tr><th>#</th><th>chunk_id</th><th>bytes</th><th>ref</th><th>scheme</th><th>nodes</th></tr></thead><tbody>${p.chunks.map((c) => `<tr><td>${c.idx}</td><td class="mono">${c.chunk_id.slice(0, 10)}…</td><td>${fmtB(c.bytes)}</td><td>${c.refcount}</td><td>${c.scheme}</td><td class="mono">${c.locations.map((n, i) => `<span class="${c.nodes_up[i] ? '' : 'bad'}">${n}${c.scheme !== '3x' ? ':s' + i : ''}</span>`).join(' ')}</td></tr>`).join('')}</tbody></table>`;
+}
+document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; document.querySelectorAll('.tabs [data-tab]').forEach((x) => x.classList.toggle('on', x === b)); $('#a-detail').innerHTML = ''; loadFiles(); }));
+$('#a-up').addEventListener('click', () => { trail.pop(); cwd = trail.length ? trail[trail.length - 1].id : null; loadFiles(); });
+$('#a-newfolder').addEventListener('click', async () => { const n = prompt('Folder name'); if (n) { try { await api('POST', '/api/files', { name: n, is_folder: true, parent_id: cwd }); } catch (e) { alert(e.message); } loadFiles(); } });
+$('#a-empty').addEventListener('click', async () => { await api('POST', '/api/trash/empty', {}); loadFiles(); });
+$('#a-user').addEventListener('change', (e) => { USER = e.target.value; cwd = null; trail.length = 0; refreshStatus(); loadFiles(); });
+
+/* ---- two-device sync clients ---- */
+let syncFolder = null;
+const apiA = (m, p, b, r) => api(m, p, b, r, 'alice');
+class Device {
+  constructor(id, el) { this.id = id; this.el = el; this.online = true; this.cursor = 0; this.files = new Map(); this.log = []; this.busy = false; this.sse = null; this.render(); }
+  say(msg, kind = 'info') { this.log.unshift(`<div class="k-${kind}">${new Date().toLocaleTimeString()} ${esc(msg)}</div>`); this.log.length = Math.min(this.log.length, 40); this.renderLog(); }
+  renderLog() { const l = this.el.querySelector('.dlog'); if (l) l.innerHTML = this.log.join(''); }
+  render() {
+    this.el.className = 'dev' + (this.online ? '' : ' offline');
+    this.el.innerHTML = `<h3>${this.id === 'A' ? '💻' : '📱'} Device ${this.id} <span class="pill ${this.online ? 'good' : 'warn'}">${this.online ? 'online' : 'offline'}</span><span class="spacer"></span><span class="muted small">cursor <b id="cur-${this.id}">${this.cursor}</b></span></h3>
+      <div class="row"><button data-d="toggle">${this.online ? 'Go offline' : 'Go online'}</button><button data-d="new">＋ file</button><button data-d="sync">sync now</button></div>
+      <table class="t"><tbody>${[...this.files.values()].map((f) => `<tr><td>${esc(f.name)} ${f.dirty ? '<span class="tag dirty">modified locally</span>' : ''}${f.name.includes('conflict') ? '<span class="tag conf">conflict copy</span>' : ''}</td><td>v${f.version}</td><td class="mono small muted" title="local content">${esc(f.text.split('\n').pop().slice(0, 26))}</td><td><button data-edit="${f.id || f.name}">edit</button></td></tr>`).join('') || '<tr><td class="muted small">(empty local folder)</td></tr>'}</tbody></table>
+      <div class="dlog log small">${this.log.join('')}</div>`;
+    this.el.querySelector('[data-d=toggle]').onclick = () => this.setOnline(!this.online);
+    this.el.querySelector('[data-d=new]').onclick = () => this.newFile();
+    this.el.querySelector('[data-d=sync]').onclick = () => this.sync();
+    this.el.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => this.edit(b.dataset.edit)));
+  }
+  setOnline(v) { this.online = v; this.say(v ? 'back online — pushing local edits, then pulling' : 'went offline (edits stay local)', v ? 'commit' : 'chaos'); this.render(); if (v) { this.connect(); this.sync(); } else this.disconnect(); }
+  connect() { if (this.sse) return; this.sse = new EventSource(`/api/notify?user=alice`); this.sse.addEventListener('change', () => { if (this.online) this.sync(); }); }
+  disconnect() { this.sse?.close(); this.sse = null; }
+  newFile() { const name = `note-${Math.random().toString(36).slice(2, 5)}.txt`; this.files.set(name, { name, text: `created on ${this.id}`, version: 0, dirty: true, id: null }); this.say(`created ${name} locally`); this.render(); if (this.online) this.sync(); }
+  edit(key) { const f = [...this.files.values()].find((x) => (x.id || x.name) === key); if (!f) return; f.text += `\n[${this.id} edit ${new Date().toLocaleTimeString()}]`; f.dirty = true; this.say(`edited ${f.name} locally (base v${f.version})`); this.render(); if (this.online) this.sync(); }
+  async pushOne(f) {
+    const data = new TextEncoder().encode(f.text), id = await sha(data);
+    const up = await apiA('POST', '/api/uploads', { name: f.name, parent_id: syncFolder, size: data.length, device: this.id, file_id: f.id || undefined, base_version: f.id ? f.version : undefined, chunks: [{ id, bytes: data.length }] });
+    if (up.missing.length) await apiA('PUT', `/api/uploads/${up.upload_id}/chunks/${id}`, data, true);
+    try { const r = await apiA('POST', `/api/uploads/${up.upload_id}/commit`, { sha256: id }); f.id = r.file_id; f.version = r.version; f.dirty = false; this.say(`pushed ${f.name} → v${r.version}`, 'commit'); }
+    catch (e) {
+      if (e.body?.error !== 'version_conflict') throw e;
+      const cname = f.name.replace(/(\.[^.]*)?$/, ` (conflict copy Device ${this.id})$1`);
+      this.say(`⚔ CONFLICT on ${f.name}: server is at v${e.body.head_version}, I edited v${f.version}. Keeping both → ${cname}`, 'chaos');
+      const up2 = await apiA('POST', '/api/uploads', { name: cname, parent_id: syncFolder, size: data.length, device: this.id, chunks: [{ id, bytes: data.length }] });
+      await apiA('POST', `/api/uploads/${up2.upload_id}/commit`, { sha256: id });
+      this.files.delete(f.name); f.id = null; this.files.set(cname, { name: cname, text: f.text, version: 1, dirty: false, id: (await apiA('GET', `/api/files?parent=${syncFolder}`)).items.find((x) => x.name === cname)?.id });
+      this.pendingRepull = f.name;
+    }
+  }
+  async pull() {
+    const out = await apiA('GET', `/api/changes?owner=alice&cursor=${this.cursor}&device=${this.id}`);
+    for (const c of out.changes) {
+      if (c.parent_id !== syncFolder && c.kind !== 'delete') continue;
+      if (c.origin === this.id) { this.say(`#${c.change_id} ${c.kind} ${c.name} — my own change (echo suppressed)`, 'dedupe'); continue; }
+      if (c.kind === 'trash' || c.kind === 'delete') { this.files.delete(c.name); this.say(`#${c.change_id} ${c.kind} ${c.name} → removed locally`); continue; }
+      const mine = [...this.files.values()].find((f) => f.id === c.file_id);
+      if (mine && mine.dirty) { this.say(`#${c.change_id} remote ${c.kind} ${c.name} v${c.head_version} but I have local edits — will conflict on push`, 'chaos'); continue; }
+      const text = await (await fetch(`/api/files/${c.file_id}/content?user=alice`)).text();
+      this.files.delete(c.name);
+      this.files.set(c.name, { name: c.name, text, version: c.head_version, dirty: false, id: c.file_id });
+      this.say(`#${c.change_id} ${c.kind} ${c.name} → downloaded v${c.head_version}`, 'read');
+    }
+    if (out.cursor !== this.cursor) { this.cursor = out.cursor; await apiA('POST', `/api/devices/${this.id}/cursor`, { cursor: this.cursor }); }
+    if (out.has_more) return this.pull();
+  }
+  async sync() {
+    if (this.busy || !this.online || !syncFolder) return;
+    this.busy = true;
+    try {
+      for (const f of [...this.files.values()]) if (f.dirty) await this.pushOne(f);
+      await this.pull();
+    } catch (e) { this.say('sync error: ' + (e.body?.error || e.message), 'err'); }
+    this.busy = false; this.render(); refreshFeed();
+  }
+}
+let A, B;
+async function initSync() {
+  if (!syncFolder) {
+    const l = await apiA('GET', '/api/files?limit=200');
+    let f = l.items.find((x) => x.name === 'SyncFolder' && x.is_folder);
+    if (!f) f = await apiA('POST', '/api/files', { name: 'SyncFolder', is_folder: true });
+    syncFolder = f.id;
+  }
+  A?.disconnect(); B?.disconnect();
+  const latest = (await apiA('GET', '/api/changes?owner=alice&cursor=0&limit=1')).latest;
+  A = new Device('A', $('#devA')); B = new Device('B', $('#devB'));
+  A.cursor = B.cursor = latest;
+  A.connect(); B.connect(); A.render(); B.render();
+  A.say('ready — cursor starts at the current end of alice\'s feed'); B.say('ready');
+}
+$('#s-reset').addEventListener('click', initSync);
+$('#s-conflict').addEventListener('click', async () => {
+  const hint = $('#s-hint'), name = 'plan.txt';
+  await initSync();
+  hint.textContent = '1/5 A creates plan.txt, B receives it…';
+  A.files.set(name, { name, text: 'plan v1', version: 0, dirty: true, id: null }); await A.sync(); await sleep(1200); await B.sync();
+  hint.textContent = '2/5 both devices go offline…'; A.setOnline(false); B.setOnline(false); await sleep(900);
+  hint.textContent = '3/5 both edit plan.txt while offline…';
+  A.edit([...A.files.values()][0].id); B.edit([...B.files.values()][0].id); await sleep(900);
+  hint.textContent = '4/5 A reconnects first → its push wins (v2)…'; A.setOnline(true); await sleep(1800);
+  hint.textContent = '5/5 B reconnects → push rejected (409 version_conflict) → conflict copy kept…'; B.setOnline(true); await sleep(2500);
+  hint.textContent = 'Done: both edits survive; check Device B’s folder and the change feed.';
+  A.sync(); refreshFeed();
+});
+async function refreshFeed() {
+  try {
+    const out = await apiA('GET', '/api/changes?owner=alice&cursor=0&limit=1000');
+    $('#feed').innerHTML = out.changes.slice(-14).reverse().map((c) => `<div><span class="k-upload">#${c.change_id}</span> ${esc(c.kind)} <b>${esc(c.name || c.file_id)}</b> v${c.version ?? '—'} ${c.origin ? `<span class="muted">from ${esc(c.origin)}</span>` : ''}</div>`).join('');
+  } catch (e) { /* ignore */ }
+}
+let evSeq = 0;
+async function pollLog() {
+  try {
+    const ev = await api('GET', '/api/log?since=' + evSeq + '&limit=60');
+    if (ev.length) { evSeq = ev[ev.length - 1].seq; const el = $('#evlog'); el.insertAdjacentHTML('afterbegin', ev.slice().reverse().map((e) => `<div class="k-${e.kind}">${new Date(e.ts).toLocaleTimeString()} [${e.kind}] ${esc(e.msg)}</div>`).join('')); while (el.children.length > 120) el.lastChild.remove(); }
+  } catch (e) { /* ignore */ }
+}
+refreshStatus(); loadFiles(); initSync().then(refreshFeed); pollLog();
+setInterval(() => { refreshStatus(); pollLog(); refreshFeed(); }, 2000);
+window.__app = { startUpload, tasks, resumeTask, get A() { return A; }, get B() { return B; }, loadFiles };
+</script>
+</body>
+</html>
